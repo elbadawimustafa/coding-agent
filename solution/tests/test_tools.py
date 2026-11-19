@@ -84,6 +84,16 @@ class TestReadFile:
         result = executor.execute("read_file", {"path": "../../etc/passwd"})
         assert result.is_error
 
+    def test_rejects_sibling_directory_with_shared_prefix(
+        self, executor: ToolExecutor, work_dir: Path
+    ):
+        sibling = work_dir.parent / (work_dir.name + "-other")
+        sibling.mkdir()
+        (sibling / "secret.txt").write_text("nope")
+        result = executor.execute("read_file", {"path": f"../{sibling.name}/secret.txt"})
+        assert result.is_error
+        assert "outside" in result.output.lower()
+
 
 class TestListFiles:
     def test_lists_files(self, executor: ToolExecutor, work_dir: Path):

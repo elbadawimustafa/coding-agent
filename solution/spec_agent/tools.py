@@ -166,7 +166,9 @@ class ToolExecutor:
     def _resolve_path(self, relative_path: str) -> Path:
         """Resolve a relative path and verify it stays within the working directory."""
         resolved = (self.work_dir / relative_path).resolve()
-        if not str(resolved).startswith(str(self.work_dir)):
+        # is_relative_to, unlike a string prefix check, rejects siblings such as
+        # /work-other when the working directory is /work.
+        if not resolved.is_relative_to(self.work_dir):
             raise ValueError(
                 f"Path '{relative_path}' resolves outside the working directory"
             )
