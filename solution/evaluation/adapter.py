@@ -2,7 +2,7 @@ import logging
 import os
 from pathlib import Path
 
-from spec_agent.agent import Agent, AgentConfig
+from spec_agent.agent import Agent, AgentConfig, AgentResult
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +41,7 @@ class AgentAdapter:
                 config.model = model
         self.config = config
 
-    def solve(self, issue: str, repo_path: Path) -> None:
+    def solve(self, issue: str, repo_path: Path) -> AgentResult:
         """Run the agent against a SWE-bench repository, editing files in repo_path."""
         agent = Agent.create(work_dir=repo_path, config=self.config)
         result = agent.run_task(
@@ -55,3 +55,4 @@ class AgentAdapter:
             result.tool_calls,
             result.summary,
         )
+        return result

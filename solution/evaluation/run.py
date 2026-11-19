@@ -3,6 +3,7 @@ import json
 import logging
 import subprocess
 import tempfile
+import time
 
 from pathlib import Path
 from datasets import load_dataset
@@ -26,6 +27,7 @@ def run_evaluation(args):
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     predictions = []
+    stats = []
 
     for instance in dataset:
         instance_id = instance["instance_id"]
@@ -51,15 +53,28 @@ def run_evaluation(args):
                 check=True,
             )
 
+            stat = {"instance_id": instance_id, "repo": instance["repo"]}
+            started = time.monotonic()
             try:
-                agent.solve(
+                result = agent.solve(
                     issue=instance["problem_statement"],
                     repo_path=repo_path,
                 )
-            except Exception:
+                stat.update(
+                    success=result.success,
+                    iterations=result.iterations,
+                    tool_calls=result.tool_calls,
+                    summary=result.summary,
+                )
+            except Exception as e:
                 logging.exception("Agent failed on %s", instance_id)
+                stat.update(success=False, error=f"{type(e).__name__}: {e}")
+            stat["duration_s"] = round(time.monotonic() - started, 1)
 
             patch = collect_patch(repo_path)
+
+            stat["patch_lines"] = patch.count("\n")
+            stats.append(stat)
 
             predictions.append({
                 "instance_id": instance_id,
@@ -70,6 +85,11 @@ def run_evaluation(args):
     with output_path.open("w") as f:
         for prediction in predictions:
             f.write(json.dumps(prediction) + "\n")
+
+    stats_path = output_path.with_name("agent_stats.jsonl")
+    with stats_path.open("w") as f:
+        for stat in stats:
+            f.write(json.dumps(stat) + "\n")
 
     print(f"\nPredictions saved to {output_path}")
 
