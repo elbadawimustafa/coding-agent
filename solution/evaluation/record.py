@@ -1,9 +1,11 @@
-"""Archive a finished SWE-bench run and regenerate the results site.
+"""Archive a finished SWE-bench run and regenerate the results views.
 
 Each run is stored under results/runs/<run_id>/ (predictions, agent stats,
 harness report) and summarised as one line in results/history.jsonl. The
-static site in <repo>/docs/ is rebuilt from the history so GitHub Pages can
-serve it.
+history is then rendered as one or both of:
+
+- md:   results/README.md, which GitHub renders when browsing the folder.
+- site: <repo>/docs/index.html, for GitHub Pages (main branch, /docs).
 """
 
 import argparse
@@ -13,6 +15,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+from evaluation.markdown_report import build_markdown
 from evaluation.site import build_site
 
 SOLUTION_DIR = Path(__file__).resolve().parents[1]
@@ -20,6 +23,20 @@ REPO_ROOT = SOLUTION_DIR.parent
 RESULTS_DIR = SOLUTION_DIR / "results"
 HISTORY = RESULTS_DIR / "history.jsonl"
 DOCS_DIR = REPO_ROOT / "docs"
+MARKDOWN = RESULTS_DIR / "README.md"
+FORMATS = ("md", "site", "both")
+
+
+def render(history: list[dict], fmt: str) -> list[Path]:
+    """Write the requested results views and return their paths."""
+    if fmt not in FORMATS:
+        raise ValueError(f"format must be one of {FORMATS}, got {fmt!r}")
+    written = []
+    if fmt in ("md", "both"):
+        written.append(build_markdown(history, MARKDOWN))
+    if fmt in ("site", "both"):
+        written.append(build_site(history, DOCS_DIR))
+    return written
 
 
 def _git(*args: str) -> str:
@@ -96,7 +113,7 @@ def record(args) -> dict:
     history.append(entry)
     HISTORY.write_text("".join(json.dumps(h) + "\n" for h in history))
 
-    build_site(history, DOCS_DIR)
+    entry["written"] = [str(p) for p in render(history, args.format)]
     report_path.unlink()
     return entry
 
@@ -110,11 +127,15 @@ def main():
     parser.add_argument("--dataset", default="")
     parser.add_argument("--split", default="")
     parser.add_argument("--notes", default="")
+    parser.add_argument(
+        "--format", choices=FORMATS, default="both",
+        help="md: results/README.md; site: docs/index.html; both: both",
+    )
     args = parser.parse_args()
     entry = record(args)
     print(
         f"Recorded {entry['run_id']}: {entry['resolved']}/{entry['submitted']} "
-        f"resolved ({entry['resolve_rate']:.0%}). Site: {DOCS_DIR / 'index.html'}"
+        f"resolved ({entry['resolve_rate']:.0%}). Wrote: {', '.join(entry['written'])}"
     )
 
 

@@ -1,4 +1,4 @@
-.PHONY: sync-evals generate-predictions eval-patches record-results site run-evals
+.PHONY: sync-evals generate-predictions eval-patches record-results render-results run-evals
 
 ifneq (,$(wildcard .env))
 include .env
@@ -15,6 +15,8 @@ EVAL_LIMIT ?= 1
 MAX_WORKERS ?= 2
 RUN_ID ?= $(shell date -u +%Y%m%d-%H%M%S)
 NOTES ?=
+# Results view: md (results/README.md), site (../docs/index.html for GitHub Pages) or both.
+RESULTS_FORMAT ?= md
 
 PREDICTIONS := results/predictions/predictions.jsonl
 
@@ -36,7 +38,7 @@ eval-patches:
 		--run_id $(RUN_ID)
 
 # Archive the run under results/runs/$(RUN_ID), append to results/history.jsonl
-# and rebuild the GitHub Pages site in ../docs.
+# and render the results view(s) chosen by RESULTS_FORMAT.
 record-results:
 	uv run --group eval python -m evaluation.record \
 		--run-id $(RUN_ID) \
@@ -45,9 +47,11 @@ record-results:
 		--model $(AGENT_MODEL) \
 		--dataset $(EVAL_DATASET) \
 		--split $(EVAL_SPLIT) \
-		--notes "$(NOTES)"
+		--notes "$(NOTES)" \
+		--format $(RESULTS_FORMAT)
 
-site:
-	uv run python -c "from evaluation.record import *; build_site(_read_jsonl(HISTORY), DOCS_DIR)"
+# Re-render the results view(s) from results/history.jsonl without running evals.
+render-results:
+	uv run python -c "from evaluation.record import HISTORY, _read_jsonl, render; print(*render(_read_jsonl(HISTORY), '$(RESULTS_FORMAT)'), sep='\\n')"
 
 run-evals: generate-predictions eval-patches record-results
