@@ -1,4 +1,4 @@
-.PHONY: sync-evals generate-predictions eval-patches record-results render-results run-evals examples examples-review
+.PHONY: deps test generate-predictions eval-patches record-results render-results run-evals examples examples-review
 
 ifneq (,$(wildcard .env))
 include .env
@@ -20,8 +20,15 @@ RESULTS_FORMAT ?= md
 
 PREDICTIONS := results/predictions/predictions.jsonl
 
-sync-evals:
-	uv sync --group eval
+# Install every dependency group (dev, eval) exactly as locked; fails if uv.lock is
+# out of date with pyproject.toml. Other targets also install on first use via uv run.
+deps:
+	@command -v uv >/dev/null || { echo "uv is required: https://docs.astral.sh/uv/" >&2; exit 1; }
+	@command -v docker >/dev/null || echo "warning: docker not found; make eval-patches needs it" >&2
+	uv sync --all-groups --locked
+
+test:
+	uv run --group dev python -m pytest tests -q
 
 generate-predictions:
 	uv run --group eval python -m evaluation.run \
