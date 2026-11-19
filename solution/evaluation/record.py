@@ -93,9 +93,10 @@ def record(args) -> dict:
     entry = {
         "run_id": args.run_id,
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "commit": _git("rev-parse", "--short", "HEAD"),
-        "dirty": bool(_git("status", "--porcelain", "--", "solution/spec_agent",
-                           "solution/evaluation")),
+        # --commit labels a run recorded after HEAD moved on (e.g. a recovered run).
+        "commit": args.commit or _git("rev-parse", "--short", "HEAD"),
+        "dirty": args.dirty if args.commit else bool(_git(
+            "status", "--porcelain", "--", "solution/spec_agent", "solution/evaluation")),
         "model": args.model,
         "dataset": args.dataset,
         "split": args.split,
@@ -127,6 +128,9 @@ def main():
     parser.add_argument("--dataset", default="")
     parser.add_argument("--split", default="")
     parser.add_argument("--notes", default="")
+    parser.add_argument("--commit", default="", help="Commit the run used (default: HEAD)")
+    parser.add_argument("--dirty", action="store_true",
+                        help="With --commit: the run's working tree had uncommitted changes")
     parser.add_argument(
         "--format", choices=FORMATS, default="both",
         help="md: results/README.md; site: docs/index.html; both: both",
