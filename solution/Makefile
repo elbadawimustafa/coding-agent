@@ -1,4 +1,4 @@
-.PHONY: sync-evals generate-predictions eval-patches record-results render-results run-evals
+.PHONY: sync-evals generate-predictions eval-patches record-results render-results run-evals examples examples-review
 
 ifneq (,$(wildcard .env))
 include .env
@@ -55,3 +55,22 @@ render-results:
 	uv run python -c "from evaluation.record import HISTORY, _read_jsonl, render; print(*render(_read_jsonl(HISTORY), '$(RESULTS_FORMAT)'), sep='\\n')"
 
 run-evals: generate-predictions eval-patches record-results
+
+# Run the spec examples (examples/<spec>.md) through the CLI, without and with the
+# LLM review at done. Output goes to output/<spec>/ and output/<spec>-review/, wiped
+# before each run, so the two can be compared side by side.
+#   make example-zebra            make review-example-zebra
+#   make examples                 make examples-review
+EXAMPLES := $(basename $(notdir $(wildcard examples/*.md)))
+
+example-%:
+	rm -rf output/$*
+	uv run spec-agent examples/$*.md output/$* --review off
+
+review-example-%:
+	rm -rf output/$*-review
+	uv run spec-agent examples/$*.md output/$*-review --review always
+
+examples: $(addprefix example-,$(EXAMPLES))
+
+examples-review: $(addprefix review-example-,$(EXAMPLES))
