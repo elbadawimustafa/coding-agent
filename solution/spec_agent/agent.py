@@ -14,6 +14,7 @@ The loop is intentionally simple — complexity lives in the system prompt
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,10 @@ MAX_ITERATIONS = 50
 # The SDK retries 408/409/429/5xx (including 529 overloaded) and connection errors
 # with exponential backoff; its default of 2 is too few for long eval runs.
 API_MAX_RETRIES = 8
+
+# Returns None when the work is acceptable, or a message telling the model what is
+# still wrong. Called with the agent's working directory when it calls `done`.
+CompletionCheck = Callable[[Path], "str | None"]
 
 NO_TOOL_CALL_NUDGE = (
     "You ended your turn without calling a tool. If the task is complete and verified, "
@@ -87,7 +92,11 @@ class AgentConfig:
     max_tokens: int = 16384
     system_prompt: str = SYSTEM_PROMPT
     api_max_retries: int = API_MAX_RETRIES
-    # How many text-only turns get a nudge before the run gives up.
+    # Optional gate on `done`; see CompletionCheck.
+    completion_check: CompletionCheck | None = None
+    # How many times `done` may be rejected by completion_check before the run ends
+    # as a failure, and how many text-only turns get a nudge before the run gives up.
+    max_done_rejections: int = 3
     max_no_tool_nudges: int = 3
 
 
@@ -148,6 +157,7 @@ class Agent:
         self.messages = [{"role": "user", "content": prompt}]
 
         total_tool_calls = 0
+        done_rejections = 0
         no_tool_nudges = 0
 
         for iteration in range(1, self.config.max_iterations + 1):
@@ -202,8 +212,10 @@ class Agent:
             # Append the assistant message as-is
             self.messages.append({"role": "assistant", "content": response.content})
 
-            # Execute each tool and collect results
-            tool_results = []
+            # Execute each tool and collect results. A `done` call is answered after
+            # the rest of the batch has run, so its completion check sees their effects.
+            tool_results: list[dict[str, Any]] = []
+            done_index: int | None = None
             done_summary = None
 
             for tool_use in tool_uses:
@@ -215,13 +227,8 @@ class Agent:
 
                 if tool_use.name == "done":
                     done_summary = tool_use.input.get("summary", "Done")
-                    tool_results.append(
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": tool_use.id,
-                            "content": done_summary,
-                        }
-                    )
+                    done_index = len(tool_results)
+                    tool_results.append({"type": "tool_result", "tool_use_id": tool_use.id})
                     continue
 
                 result = self.tool_executor.execute(tool_use.name, tool_use.input)
@@ -243,15 +250,37 @@ class Agent:
                     }
                 )
 
+            rejection = None
+            if done_index is not None:
+                rejection = self._check_completion()
+                if rejection is None:
+                    tool_results[done_index]["content"] = done_summary
+                else:
+                    logger.info("done rejected by completion check: %s", rejection)
+                    tool_results[done_index]["content"] = (
+                        f"Not done yet. The completion check failed:\n{rejection}\n"
+                        "Fix this, then call `done` again."
+                    )
+                    tool_results[done_index]["is_error"] = True
+
             self.messages.append({"role": "user", "content": tool_results})
 
-            if done_summary is not None:
-                return AgentResult(
-                    success=True,
-                    summary=done_summary,
-                    iterations=iteration,
-                    tool_calls=total_tool_calls,
-                )
+            if done_index is not None:
+                if rejection is None:
+                    return AgentResult(
+                        success=True,
+                        summary=done_summary,
+                        iterations=iteration,
+                        tool_calls=total_tool_calls,
+                    )
+                done_rejections += 1
+                if done_rejections > self.config.max_done_rejections:
+                    return AgentResult(
+                        success=False,
+                        summary=f"Completion check still failing after {done_rejections} attempts: {rejection}",
+                        iterations=iteration,
+                        tool_calls=total_tool_calls,
+                    )
 
         return AgentResult(
             success=False,
@@ -259,6 +288,17 @@ class Agent:
             iterations=self.config.max_iterations,
             tool_calls=total_tool_calls,
         )
+
+    def _check_completion(self) -> str | None:
+        """Run the configured completion check; a crashing check never blocks `done`."""
+        check = self.config.completion_check
+        if check is None:
+            return None
+        try:
+            return check(self.tool_executor.work_dir)
+        except Exception:
+            logger.exception("completion_check raised; accepting done")
+            return None
 
     def _call_llm(self) -> anthropic.types.Message:
         """Make a single LLM API call with the current conversation state."""

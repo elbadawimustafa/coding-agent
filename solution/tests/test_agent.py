@@ -212,6 +212,65 @@ class TestAgentLoop:
         assert result.iterations == 2
 
 
+class TestCompletionCheck:
+    def test_rejected_done_continues_loop(self, work_dir: Path):
+        """A failing completion check turns `done` into an error result."""
+        seen: list[Path] = []
+
+        def check(path: Path) -> str | None:
+            seen.append(path)
+            return None if (path / "fixed.txt").exists() else "fixed.txt is missing"
+
+        mock_client = _scripted_client(
+            _make_response(_make_tool_use_block("t1", "done", {"summary": "early"})),
+            _make_response(
+                _make_tool_use_block("t2", "write_file", {"path": "fixed.txt", "content": "x"}),
+                _make_tool_use_block("t3", "done", {"summary": "now fixed"}),
+            ),
+        )
+
+        agent = Agent.create(work_dir=work_dir, config=AgentConfig(completion_check=check))
+        agent.client = mock_client
+
+        result = agent.run("Spec")
+        assert result.success
+        assert result.summary == "now fixed"
+        assert result.iterations == 2
+        assert seen == [work_dir.resolve(), work_dir.resolve()]
+
+        rejected = _sent_messages(mock_client, 1)[-1]["content"][0]
+        assert rejected["is_error"] is True
+        assert "fixed.txt is missing" in rejected["content"]
+
+    def test_gives_up_after_max_rejections(self, work_dir: Path):
+        mock_client = MagicMock()
+        mock_client.messages.create.return_value = _make_response(
+            _make_tool_use_block("t1", "done", {"summary": "trust me"}),
+        )
+        config = AgentConfig(completion_check=lambda _: "still broken", max_done_rejections=2)
+        agent = Agent.create(work_dir=work_dir, config=config)
+        agent.client = mock_client
+
+        result = agent.run("Spec")
+        assert not result.success
+        assert result.iterations == 3
+        assert "still broken" in result.summary
+
+    def test_crashing_check_accepts_done(self, work_dir: Path):
+        def check(_: Path) -> str | None:
+            raise RuntimeError("boom")
+
+        mock_client = MagicMock()
+        mock_client.messages.create.return_value = _make_response(
+            _make_tool_use_block("t1", "done", {"summary": "ok"}),
+        )
+        agent = Agent.create(work_dir=work_dir, config=AgentConfig(completion_check=check))
+        agent.client = mock_client
+
+        result = agent.run("Spec")
+        assert result.success
+
+
 class TestAgentConfig:
     def test_defaults(self):
         config = AgentConfig()
