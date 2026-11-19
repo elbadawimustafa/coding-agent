@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -19,12 +20,15 @@ source files.
 
 1. **Explore**: Use `list_files`, `read_file` and `execute_command` (e.g. `grep -rn`) \
 to locate the code relevant to the issue.
-2. **Reproduce**: Where practical, write a small script that reproduces the bug and run it.
+2. **Reproduce**: Where practical, write a small script that reproduces the bug and run it. \
+Put scratch and reproduction scripts under `.agent_scratch/`; git ignores that directory, \
+so nothing in it reaches the patch.
 3. **Fix**: Make the minimal, focused change to the source code that resolves the issue. \
 Use `edit_file` for changes to existing files (read the file first; `old_string` must \
 match exactly once). Reserve `write_file` for new files.
 4. **Verify**: Re-run your reproduction and any relevant existing tests.
-5. **Finish**: Delete any scratch scripts you created, then call `done` with a summary.
+5. **Finish**: Delete any scratch files you created outside `.agent_scratch/`, then call \
+`done` with a summary.
 
 ## Guidelines
 
@@ -35,6 +39,7 @@ match exactly once). Reserve `write_file` for new files.
 
 
 SCRATCH_SUFFIXES = (".orig", ".rej", ".bak", ".pyc")
+SCRATCH_DIR = ".agent_scratch"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -54,13 +59,16 @@ def _is_test_path(path: str) -> bool:
     )
 
 
-def swe_bench_check(repo: Path) -> str | None:
-    """Reject `done` when the working tree can't be a valid SWE-bench patch."""
-    changed = [line for line in _git(repo, "diff", "--name-only", "HEAD").splitlines() if line]
-    untracked = [
+def _untracked(repo: Path) -> list[str]:
+    return [
         line for line in _git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
         if line
     ]
+
+
+def _stray_files(repo: Path) -> list[str]:
+    """Untracked paths that would land in the patch as junk: new top-level files and
+    dirs, and editor/patch leftovers anywhere."""
     # --directory collapses each wholly-untracked dir to one "dir/" entry, so a new
     # top-level dir (.venv/, build/, scratch/) shows up as "name/" with one slash.
     collapsed = [
@@ -69,11 +77,40 @@ def swe_bench_check(repo: Path) -> str | None:
         ).splitlines()
         if line
     ]
-
-    stray = [
+    return [
         f for f in collapsed
         if "/" not in f or (f.endswith("/") and f.count("/") == 1)
-    ] + [f for f in untracked if f.endswith(SCRATCH_SUFFIXES)]
+    ] + [f for f in _untracked(repo) if f.endswith(SCRATCH_SUFFIXES)]
+
+
+def prepare_repo(repo: Path) -> None:
+    """Give the agent a scratch directory that git, and so the patch, ignores."""
+    (repo / SCRATCH_DIR).mkdir(exist_ok=True)
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with exclude.open("a") as f:
+        f.write(f"\n{SCRATCH_DIR}/\n")
+
+
+def remove_stray_files(repo: Path) -> list[str]:
+    """Delete what `_stray_files` finds. Runs after every solve, because a run that
+    never calls `done` never meets swe_bench_check, and its scratch files would
+    otherwise ship in the patch."""
+    stray = _stray_files(repo)
+    for rel in stray:
+        path = repo / rel
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+    return stray
+
+
+def swe_bench_check(repo: Path) -> str | None:
+    """Reject `done` when the working tree can't be a valid SWE-bench patch."""
+    changed = [line for line in _git(repo, "diff", "--name-only", "HEAD").splitlines() if line]
+    untracked = _untracked(repo)
+    stray = _stray_files(repo)
     if stray:
         return (
             "untracked files left behind: " + ", ".join(stray[:10])
@@ -123,11 +160,16 @@ class AgentAdapter:
 
     def solve(self, issue: str, repo_path: Path) -> AgentResult:
         """Run the agent against a SWE-bench repository, editing files in repo_path."""
+        prepare_repo(repo_path)
         agent = Agent.create(work_dir=repo_path, config=self.config)
-        result = agent.run_task(
-            "Resolve the following GitHub issue in the repository in your working "
-            f"directory.\n\n<issue>\n{issue}\n</issue>"
-        )
+        try:
+            result = agent.run_task(
+                "Resolve the following GitHub issue in the repository in your working "
+                f"directory.\n\n<issue>\n{issue}\n</issue>"
+            )
+        finally:
+            if removed := remove_stray_files(repo_path):
+                logger.info("Removed stray files before collecting the patch: %s", removed)
         logger.info(
             "Agent finished: success=%s iterations=%d tool_calls=%d summary=%s",
             result.success,
