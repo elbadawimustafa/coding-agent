@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from spec_agent.tools import TOOL_SCHEMAS, ToolExecutor, ToolResult
+from spec_agent.tools import TOOL_SCHEMAS, ToolExecutor, ToolResult, truncate_middle
 
 
 @pytest.fixture
@@ -140,11 +140,24 @@ class TestExecuteCommand:
         assert result.is_error
         assert "blocked" in result.output.lower()
 
+    def test_long_output_keeps_head_and_tail(self, executor: ToolExecutor):
+        cmd = "python3 -c \"print('START'); print('x' * 50000); print('END SUMMARY')\""
+        result = executor.execute("execute_command", {"command": cmd})
+        assert "START" in result.output
+        assert "END SUMMARY" in result.output
+        assert "omitted from the middle" in result.output
+        assert len(result.output) < 10_200
+
     def test_handles_timeout(self, executor: ToolExecutor):
         # This should timeout (we use a short sleep that exceeds nothing,
         # but we can test the timeout mechanism exists)
         result = executor.execute("execute_command", {"command": "echo fast"})
         assert not result.is_error
+
+
+class TestTruncateMiddle:
+    def test_short_text_unchanged(self):
+        assert truncate_middle("abc", 10) == "abc"
 
 
 class TestUnknownTool:

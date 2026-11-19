@@ -24,6 +24,9 @@ from typing import Any
 
 # Maximum output length from command execution to avoid flooding context
 MAX_COMMAND_OUTPUT = 10_000
+# How much of a truncated output's start to keep; the rest of the budget goes to
+# its end, where test runners and tracebacks put the part that matters.
+TRUNCATION_HEAD_CHARS = 3_000
 # Command timeout in seconds
 COMMAND_TIMEOUT = 60
 
@@ -91,7 +94,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "description": (
             "Execute a shell command in the working directory. Use this to run builds, "
             "tests, install dependencies, or verify that the project works. Commands run "
-            f"with a {COMMAND_TIMEOUT}s timeout and output is truncated to {MAX_COMMAND_OUTPUT} chars."
+            f"with a {COMMAND_TIMEOUT}s timeout. Output over {MAX_COMMAND_OUTPUT} chars keeps "
+            "its beginning and end and drops the middle."
         ),
         "input_schema": {
             "type": "object",
@@ -242,10 +246,7 @@ class ToolExecutor:
         if result.stderr:
             output_parts.append(f"[stderr]\n{result.stderr}")
 
-        output = "\n".join(output_parts) or "(no output)"
-
-        if len(output) > MAX_COMMAND_OUTPUT:
-            output = output[:MAX_COMMAND_OUTPUT] + f"\n... (truncated, {len(output)} total chars)"
+        output = truncate_middle("\n".join(output_parts) or "(no output)", MAX_COMMAND_OUTPUT)
 
         if result.returncode != 0:
             output = f"[exit code {result.returncode}]\n{output}"
@@ -255,3 +256,14 @@ class ToolExecutor:
 
     def _done(self, inputs: dict[str, Any]) -> ToolResult:
         return ToolResult(output=inputs.get("summary", "Done"))
+
+
+def truncate_middle(text: str, limit: int, head: int = TRUNCATION_HEAD_CHARS) -> str:
+    """Shorten *text* to about *limit* chars, keeping its start and its end."""
+    if len(text) <= limit:
+        return text
+    head = min(head, limit)
+    tail = limit - head
+    omitted = len(text) - head - tail
+    marker = f"\n... [{omitted} chars omitted from the middle of {len(text)} total] ...\n"
+    return text[:head] + marker + (text[-tail:] if tail else "")
