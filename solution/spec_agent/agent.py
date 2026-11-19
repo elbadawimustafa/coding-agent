@@ -52,6 +52,7 @@ package installs and runs — call the `done` tool with a summary.
 
 ## Guidelines
 
+- Use `edit_file` to change existing files; reserve `write_file` for new files.
 - Write clean, idiomatic code with clear structure.
 - Include all necessary configuration files (pyproject.toml, etc.) so the package is \
 installable.

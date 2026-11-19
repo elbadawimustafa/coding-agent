@@ -43,7 +43,14 @@ class TestToolSchemas:
 
     def test_expected_tools_exist(self):
         names = {s["name"] for s in TOOL_SCHEMAS}
-        assert names == {"write_file", "read_file", "list_files", "execute_command", "done"}
+        assert names == {
+            "write_file",
+            "edit_file",
+            "read_file",
+            "list_files",
+            "execute_command",
+            "done",
+        }
 
 
 class TestWriteFile:
@@ -73,7 +80,7 @@ class TestReadFile:
         (work_dir / "data.txt").write_text("content here")
         result = executor.execute("read_file", {"path": "data.txt"})
         assert not result.is_error
-        assert result.output == "content here"
+        assert result.output == "     1\tcontent here"
 
     def test_error_on_missing_file(self, executor: ToolExecutor):
         result = executor.execute("read_file", {"path": "nonexistent.txt"})
@@ -93,6 +100,84 @@ class TestReadFile:
         result = executor.execute("read_file", {"path": f"../{sibling.name}/secret.txt"})
         assert result.is_error
         assert "outside" in result.output.lower()
+
+    def test_paginates_with_offset_and_limit(self, executor: ToolExecutor, work_dir: Path):
+        (work_dir / "big.txt").write_text("\n".join(f"line {i}" for i in range(1, 11)))
+        result = executor.execute("read_file", {"path": "big.txt", "offset": 4, "limit": 3})
+        assert not result.is_error
+        lines = result.output.splitlines()
+        assert lines[:3] == ["     4\tline 4", "     5\tline 5", "     6\tline 6"]
+        assert "offset=7" in lines[3]
+        assert "of 10" in lines[3]
+
+    def test_offset_past_end_is_error(self, executor: ToolExecutor, work_dir: Path):
+        (work_dir / "short.txt").write_text("a\nb")
+        result = executor.execute("read_file", {"path": "short.txt", "offset": 5})
+        assert result.is_error
+
+    def test_caps_page_size_in_chars(self, executor: ToolExecutor, work_dir: Path):
+        (work_dir / "wide.txt").write_text("\n".join("x" * 1000 for _ in range(100)))
+        result = executor.execute("read_file", {"path": "wide.txt"})
+        assert len(result.output) < 45_000
+        assert "call read_file with offset=" in result.output
+
+
+class TestEditFile:
+    def _read(self, executor: ToolExecutor, path: str) -> None:
+        assert not executor.execute("read_file", {"path": path}).is_error
+
+    def test_replaces_unique_match(self, executor: ToolExecutor, work_dir: Path):
+        (work_dir / "m.py").write_text("def f():\n    return 1\n")
+        self._read(executor, "m.py")
+        result = executor.execute(
+            "edit_file",
+            {"path": "m.py", "old_string": "return 1", "new_string": "return 2"},
+        )
+        assert not result.is_error
+        assert "line 2" in result.output
+        assert (work_dir / "m.py").read_text() == "def f():\n    return 2\n"
+
+    @pytest.mark.parametrize(
+        ("path", "read_first", "old", "new", "expected"),
+        [
+            ("m.py", False, "= 1", "= 2", "read_file"),
+            ("m.py", True, "z = 9", "z = 0", "not found"),
+            ("m.py", True, "= 1", "= 2", "2 times"),
+            ("m.py", True, "x", "x", "identical"),
+            ("nope.py", False, "a", "b", "File not found"),
+        ],
+        ids=["unread", "no_match", "ambiguous", "noop", "missing_file"],
+    )
+    def test_rejects_invalid_edit(
+        self, executor: ToolExecutor, work_dir: Path, path, read_first, old, new, expected
+    ):
+        (work_dir / "m.py").write_text("x = 1\ny = 1\n")
+        if read_first:
+            self._read(executor, "m.py")
+        result = executor.execute(
+            "edit_file", {"path": path, "old_string": old, "new_string": new}
+        )
+        assert result.is_error
+        assert expected in result.output
+        assert (work_dir / "m.py").read_text() == "x = 1\ny = 1\n"
+
+    def test_write_counts_as_viewed(self, executor: ToolExecutor, work_dir: Path):
+        executor.execute("write_file", {"path": "w.py", "content": "a = 1\n"})
+        result = executor.execute(
+            "edit_file", {"path": "w.py", "old_string": "a = 1", "new_string": "a = 2"}
+        )
+        assert not result.is_error
+        assert (work_dir / "w.py").read_text() == "a = 2\n"
+
+    def test_replace_all(self, executor: ToolExecutor, work_dir: Path):
+        (work_dir / "m.py").write_text("x = 1\ny = 1\n")
+        self._read(executor, "m.py")
+        result = executor.execute(
+            "edit_file",
+            {"path": "m.py", "old_string": "= 1", "new_string": "= 2", "replace_all": True},
+        )
+        assert not result.is_error
+        assert (work_dir / "m.py").read_text() == "x = 2\ny = 2\n"
 
 
 class TestListFiles:

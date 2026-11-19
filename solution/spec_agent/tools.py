@@ -5,7 +5,8 @@ Anthropic tool schema and has a corresponding execution function. We keep the
 tool set intentionally small and general-purpose:
 
 - write_file: Create or overwrite files in the working directory
-- read_file: Read file contents (for verifying what was written or reading generated output)
+- edit_file: Replace an exact, unique substring in an existing file
+- read_file: Read file contents with line numbers, paginated by offset/limit
 - list_files: Explore directory structure
 - execute_command: Run shell commands (build, test, install) inside the sandbox
 - done: Signal that the task is complete
@@ -29,14 +30,17 @@ MAX_COMMAND_OUTPUT = 10_000
 TRUNCATION_HEAD_CHARS = 3_000
 # Command timeout in seconds
 COMMAND_TIMEOUT = 60
+# read_file pagination: default page length and a hard cap on characters per page
+READ_DEFAULT_LIMIT = 2_000
+READ_MAX_CHARS = 40_000
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "write_file",
         "description": (
             "Create or overwrite a file at the given path relative to the working directory. "
-            "Creates parent directories automatically. Use this to write source code, "
-            "configuration files, tests, and any other project files."
+            "Creates parent directories automatically. Use this for new files or complete "
+            "rewrites; to change part of an existing file, use `edit_file` instead."
         ),
         "input_schema": {
             "type": "object",
@@ -54,10 +58,13 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "read_file",
+        "name": "edit_file",
         "description": (
-            "Read the contents of a file at the given path relative to the working directory. "
-            "Use this to verify written files, inspect error logs, or read generated output."
+            "Edit an existing file by replacing an exact substring. `old_string` must occur "
+            "exactly once in the file (include surrounding lines to make it unique), or set "
+            "`replace_all` to replace every occurrence. Whitespace and indentation must match "
+            "exactly; do not include the line-number prefixes shown by `read_file`. The file "
+            "must have been read with `read_file` (or written with `write_file`) first."
         ),
         "input_schema": {
             "type": "object",
@@ -65,6 +72,48 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "path": {
                     "type": "string",
                     "description": "Relative path within the working directory",
+                },
+                "old_string": {
+                    "type": "string",
+                    "description": "The exact text to replace",
+                },
+                "new_string": {
+                    "type": "string",
+                    "description": "The replacement text",
+                },
+                "replace_all": {
+                    "type": "boolean",
+                    "description": "Replace every occurrence instead of requiring a unique match",
+                    "default": False,
+                },
+            },
+            "required": ["path", "old_string", "new_string"],
+        },
+    },
+    {
+        "name": "read_file",
+        "description": (
+            "Read a file at the given path relative to the working directory. Output is "
+            "prefixed with line numbers (`<n>\\t<line>`). Returns up to "
+            f"{READ_DEFAULT_LIMIT} lines per call; use `offset` and `limit` to page through "
+            "large files, or `grep -n` via `execute_command` to find the lines you need."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Relative path within the working directory",
+                },
+                "offset": {
+                    "type": "integer",
+                    "description": "1-based line number to start from (default 1)",
+                    "minimum": 1,
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": f"Maximum number of lines to return (default {READ_DEFAULT_LIMIT})",
+                    "minimum": 1,
                 },
             },
             "required": ["path"],
@@ -147,11 +196,15 @@ class ToolExecutor:
     def __init__(self, work_dir: Path) -> None:
         self.work_dir = work_dir.resolve()
         self.work_dir.mkdir(parents=True, exist_ok=True)
+        # Files the agent has seen or written; edit_file refuses any other file so
+        # the model edits text it has actually looked at.
+        self._viewed: set[Path] = set()
 
     def execute(self, tool_name: str, tool_input: dict[str, Any]) -> ToolResult:
         """Dispatch a tool call to the appropriate handler."""
         handlers = {
             "write_file": self._write_file,
+            "edit_file": self._edit_file,
             "read_file": self._read_file,
             "list_files": self._list_files,
             "execute_command": self._execute_command,
@@ -182,14 +235,91 @@ class ToolExecutor:
         path = self._resolve_path(inputs["path"])
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(inputs["content"], encoding="utf-8")
+        self._viewed.add(path)
         return ToolResult(output=f"Written {len(inputs['content'])} bytes to {inputs['path']}")
 
-    def _read_file(self, inputs: dict[str, Any]) -> ToolResult:
-        path = self._resolve_path(inputs["path"])
+    def _edit_file(self, inputs: dict[str, Any]) -> ToolResult:
+        rel = inputs["path"]
+        path = self._resolve_path(rel)
+        old, new = inputs["old_string"], inputs["new_string"]
+        replace_all = bool(inputs.get("replace_all", False))
+
         if not path.is_file():
-            return ToolResult(output=f"File not found: {inputs['path']}", is_error=True)
-        content = path.read_text(encoding="utf-8")
-        return ToolResult(output=content)
+            return ToolResult(output=f"File not found: {rel}", is_error=True)
+        if path not in self._viewed:
+            return ToolResult(
+                output=f"Read the file first: call read_file(path='{rel}') before editing it.",
+                is_error=True,
+            )
+        if not old:
+            return ToolResult(
+                output="old_string is empty; use write_file to create or rewrite a file.",
+                is_error=True,
+            )
+        if old == new:
+            return ToolResult(output="No-op: old_string and new_string are identical.", is_error=True)
+
+        text = path.read_text(encoding="utf-8")
+        count = text.count(old)
+        if count == 0:
+            return ToolResult(
+                output=(
+                    f"old_string not found in {rel}. Re-read the relevant lines with read_file "
+                    "and copy the text exactly, without the line-number prefixes."
+                ),
+                is_error=True,
+            )
+        if count > 1 and not replace_all:
+            return ToolResult(
+                output=(
+                    f"old_string matches {count} times in {rel}. Include more surrounding "
+                    "lines to make it unique, or set replace_all=true."
+                ),
+                is_error=True,
+            )
+
+        path.write_text(text.replace(old, new), encoding="utf-8")
+        start_line = text[: text.index(old)].count("\n") + 1
+        noun = "occurrence" if count == 1 else "occurrences"
+        return ToolResult(output=f"Replaced {count} {noun} in {rel} (first at line {start_line}).")
+
+    def _read_file(self, inputs: dict[str, Any]) -> ToolResult:
+        rel = inputs["path"]
+        path = self._resolve_path(rel)
+        if not path.is_file():
+            return ToolResult(output=f"File not found: {rel}", is_error=True)
+
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        self._viewed.add(path)
+        total = len(lines)
+        if total == 0:
+            return ToolResult(output="(empty file)")
+
+        offset = max(1, int(inputs.get("offset") or 1))
+        limit = max(1, int(inputs.get("limit") or READ_DEFAULT_LIMIT))
+        if offset > total:
+            return ToolResult(
+                output=f"offset {offset} is past the end of {rel} ({total} lines).",
+                is_error=True,
+            )
+
+        out: list[str] = []
+        size = 0
+        last = offset - 1
+        for n in range(offset, min(total, offset + limit - 1) + 1):
+            line = f"{n:>6}\t{lines[n - 1]}"
+            if out and size + len(line) + 1 > READ_MAX_CHARS:
+                break
+            out.append(line)
+            size += len(line) + 1
+            last = n
+
+        if last < total:
+            out.append(
+                f"[showing lines {offset}-{last} of {total}; "
+                f"call read_file with offset={last + 1} to continue]"
+            )
+        return ToolResult(output="\n".join(out))
 
     def _list_files(self, inputs: dict[str, Any]) -> ToolResult:
         rel_path = inputs.get("path", ".")
