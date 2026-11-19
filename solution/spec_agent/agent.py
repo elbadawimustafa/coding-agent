@@ -14,6 +14,7 @@ The loop is intentionally simple — complexity lives in the system prompt
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +27,8 @@ from .tools import TOOL_SCHEMAS, ToolExecutor, ToolResult
 logger = logging.getLogger(__name__)
 
 # Sensible defaults
-DEFAULT_MODEL = "claude-sonnet-4-20250514"
+# AGENT_MODEL overrides the default for the CLI and the eval harness alike.
+DEFAULT_MODEL = os.environ.get("AGENT_MODEL", "claude-sonnet-4-6")
 MAX_ITERATIONS = 50
 # The SDK retries 408/409/429/5xx (including 529 overloaded) and connection errors
 # with exponential backoff; its default of 2 is too few for long eval runs.

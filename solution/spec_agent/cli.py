@@ -36,7 +36,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--model",
         default=None,
-        help="Anthropic model to use (default: claude-sonnet-4-20250514)",
+        help="Anthropic model to use (default: $AGENT_MODEL, else claude-sonnet-4-6)",
     )
     parser.add_argument(
         "--max-iterations",
