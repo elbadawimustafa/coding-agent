@@ -10,6 +10,7 @@ without making real API calls. This lets us test:
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -30,8 +31,35 @@ def _make_tool_use_block(
     return SimpleNamespace(type="tool_use", id=tool_id, name=name, input=input_data)
 
 
-def _make_response(*blocks: SimpleNamespace) -> SimpleNamespace:
-    return SimpleNamespace(content=list(blocks))
+def _make_response(*blocks: SimpleNamespace, stop_reason: str | None = None) -> SimpleNamespace:
+    if stop_reason is None:
+        stop_reason = (
+            "tool_use" if any(b.type == "tool_use" for b in blocks) else "end_turn"
+        )
+    return SimpleNamespace(content=list(blocks), stop_reason=stop_reason)
+
+
+def _sent_messages(mock_client: MagicMock, call_index: int) -> list[dict[str, Any]]:
+    """The messages list as it was when the Nth messages.create call was made.
+
+    The agent keeps appending to the same list object, so call_args alone would show
+    its final state; _scripted_client records a snapshot per call instead.
+    """
+    return mock_client.sent[call_index]
+
+
+def _scripted_client(*responses: SimpleNamespace) -> MagicMock:
+    """A mock client that returns *responses* in order and snapshots each request."""
+    client = MagicMock()
+    client.sent = []
+    queue = list(responses)
+
+    def create(**kwargs: Any) -> SimpleNamespace:
+        client.sent.append(copy.deepcopy(kwargs["messages"]))
+        return queue.pop(0)
+
+    client.messages.create.side_effect = create
+    return client
 
 
 @pytest.fixture
@@ -106,11 +134,11 @@ class TestAgentLoop:
         assert result.iterations == 3
         assert "maximum iterations" in result.summary.lower()
 
-    def test_no_tool_calls_ends_loop(self, work_dir: Path):
-        """If the LLM returns only text (no tool calls), the loop ends."""
-        mock_client = MagicMock()
-        mock_client.messages.create.return_value = _make_response(
-            _make_text_block("I'm done thinking."),
+    def test_no_tool_calls_nudges_then_continues(self, work_dir: Path):
+        """A text-only response is not completion: the agent is nudged and continues."""
+        mock_client = _scripted_client(
+            _make_response(_make_text_block("I think I'm finished.")),
+            _make_response(_make_tool_use_block("t1", "done", {"summary": "Really done"})),
         )
 
         agent = Agent.create(work_dir=work_dir)
@@ -118,7 +146,49 @@ class TestAgentLoop:
 
         result = agent.run("Simple spec")
         assert result.success
-        assert result.iterations == 1
+        assert result.iterations == 2
+        assert result.summary == "Really done"
+        second_call = _sent_messages(mock_client, 1)
+        assert second_call[-2]["role"] == "assistant"
+        assert second_call[-1]["role"] == "user"
+        assert "without calling a tool" in second_call[-1]["content"]
+
+    def test_repeated_no_tool_calls_fails(self, work_dir: Path):
+        """After the nudge budget is spent, a silent agent ends as a failure."""
+        mock_client = MagicMock()
+        mock_client.messages.create.return_value = _make_response(
+            _make_text_block("I'm done thinking."),
+        )
+
+        agent = Agent.create(work_dir=work_dir, config=AgentConfig(max_no_tool_nudges=2))
+        agent.client = mock_client
+
+        result = agent.run("Simple spec")
+        assert not result.success
+        assert result.iterations == 3
+        assert "without calling done" in result.summary
+
+    def test_max_tokens_discards_tool_calls_and_nudges(self, work_dir: Path):
+        """A truncated response's tool calls are dropped, not executed."""
+        mock_client = _scripted_client(
+            _make_response(
+                _make_text_block("Writing the file now"),
+                _make_tool_use_block("t1", "write_file", {"path": "half.py"}),
+                stop_reason="max_tokens",
+            ),
+            _make_response(_make_tool_use_block("t2", "done", {"summary": "ok"})),
+        )
+
+        agent = Agent.create(work_dir=work_dir)
+        agent.client = mock_client
+
+        result = agent.run("Spec")
+        assert result.success
+        assert result.tool_calls == 0
+        assert not (work_dir / "half.py").exists()
+        second_call = _sent_messages(mock_client, 1)
+        assert [b.type for b in second_call[-2]["content"]] == ["text"]
+        assert "output token limit" in second_call[-1]["content"]
 
     def test_tool_error_continues_loop(self, work_dir: Path):
         """Tool errors should not crash the agent — they're fed back to the LLM."""

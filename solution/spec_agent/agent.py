@@ -31,6 +31,16 @@ MAX_ITERATIONS = 50
 # with exponential backoff; its default of 2 is too few for long eval runs.
 API_MAX_RETRIES = 8
 
+NO_TOOL_CALL_NUDGE = (
+    "You ended your turn without calling a tool. If the task is complete and verified, "
+    "call `done` with a summary. Otherwise continue working with the available tools."
+)
+MAX_TOKENS_NUDGE = (
+    "Your previous response hit the output token limit and was cut off, so any tool call "
+    "in it was discarded. Continue in smaller steps: use `edit_file` for targeted changes "
+    "instead of rewriting whole files, and write large files in parts."
+)
+
 SYSTEM_PROMPT = """\
 You are an expert software engineer acting as an autonomous coding agent. Your task \
 is to implement a complete, working software package based on a specification provided \
@@ -77,6 +87,8 @@ class AgentConfig:
     max_tokens: int = 16384
     system_prompt: str = SYSTEM_PROMPT
     api_max_retries: int = API_MAX_RETRIES
+    # How many text-only turns get a nudge before the run gives up.
+    max_no_tool_nudges: int = 3
 
 
 @dataclass
@@ -136,6 +148,7 @@ class Agent:
         self.messages = [{"role": "user", "content": prompt}]
 
         total_tool_calls = 0
+        no_tool_nudges = 0
 
         for iteration in range(1, self.config.max_iterations + 1):
             logger.info("Iteration %d/%d", iteration, self.config.max_iterations)
@@ -143,22 +156,48 @@ class Agent:
             response = self._call_llm()
 
             # Process the response blocks
+            text_blocks = []
             tool_uses = []
             for block in response.content:
                 if block.type == "text":
                     logger.info("Agent: %s", block.text[:200])
+                    text_blocks.append(block)
                 elif block.type == "tool_use":
                     tool_uses.append(block)
 
-            # If no tool calls, the model has finished thinking (unusual but possible)
-            if not tool_uses:
-                logger.info("No tool calls in response, ending loop")
-                return AgentResult(
-                    success=True,
-                    summary="Agent completed without explicit done signal.",
-                    iterations=iteration,
-                    tool_calls=total_tool_calls,
+            # A response cut off at max_tokens can end in a half-written tool call.
+            # Keep the text, drop the calls, and ask for smaller steps.
+            if getattr(response, "stop_reason", None) == "max_tokens":
+                logger.warning("Response hit max_tokens; discarding %d tool call(s)", len(tool_uses))
+                self.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": text_blocks or [{"type": "text", "text": "(output truncated)"}],
+                    }
                 )
+                self.messages.append({"role": "user", "content": MAX_TOKENS_NUDGE})
+                continue
+
+            # Ending a turn without a tool call is not completion: only `done` is.
+            if not tool_uses:
+                if no_tool_nudges >= self.config.max_no_tool_nudges:
+                    logger.warning("Agent stopped calling tools without calling done")
+                    return AgentResult(
+                        success=False,
+                        summary="Agent stopped without calling done.",
+                        iterations=iteration,
+                        tool_calls=total_tool_calls,
+                    )
+                no_tool_nudges += 1
+                logger.info("No tool calls in response; nudging (%d)", no_tool_nudges)
+                self.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": response.content or [{"type": "text", "text": "(no response)"}],
+                    }
+                )
+                self.messages.append({"role": "user", "content": NO_TOOL_CALL_NUDGE})
+                continue
 
             # Append the assistant message as-is
             self.messages.append({"role": "assistant", "content": response.content})
