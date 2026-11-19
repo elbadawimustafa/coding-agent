@@ -10,14 +10,19 @@ All other arguments are passed straight through to
 `swebench.harness.run_evaluation`.
 """
 
+import functools
 import inspect
 import platform
 import runpy
 import sys
 
+import docker
 from swebench.harness.test_spec import test_spec
 
 ARM64_MACHINES = {"arm64", "aarch64"}
+# The SDK default of 60s is too short for `images.list(all=True)` in the harness's
+# final cleanup on a busy daemon with many images; a timeout there loses the report.
+DOCKER_TIMEOUT_S = 600
 
 
 def host_arch() -> str:
@@ -40,9 +45,22 @@ def set_default_arch(arch: str) -> None:
     fn.__defaults__ = tuple(defaults)
 
 
+def raise_docker_timeout(seconds: int) -> None:
+    """Default every docker.from_env() client the harness creates to `seconds`."""
+    original = docker.from_env
+
+    @functools.wraps(original)
+    def from_env(*args, **kwargs):
+        kwargs.setdefault("timeout", seconds)
+        return original(*args, **kwargs)
+
+    docker.from_env = from_env
+
+
 def main() -> None:
     arch = host_arch()
     set_default_arch(arch)
+    raise_docker_timeout(DOCKER_TIMEOUT_S)
 
     argv = sys.argv[1:]
     if arch == "arm64" and not {"--namespace", "-n"} & set(argv):
