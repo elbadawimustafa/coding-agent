@@ -1,6 +1,24 @@
+# Secrets
 .env
 .env.*
 !.env.example
 
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+build/
+dist/
+
 # Agent output from running specs (e.g. spec-agent examples/calculator.md output/calculator)
 solution/output/
+
+# SWE-bench harness working files (regenerated every run)
+solution/logs/
+solution/spec-agent.*.json
+solution/results/predictions/
+
+# OS
+.DS_Store
