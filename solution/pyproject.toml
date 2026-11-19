@@ -22,6 +22,9 @@ dev = [
     "pytest>=8.0",
     "pytest-timeout>=2.2",
 ]
+eval = [
+    "swebench>=5.0.2",
+]
 
 [project.scripts]
 spec-agent = "spec_agent.cli:main"
