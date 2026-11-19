@@ -134,6 +134,25 @@ class TestAgentLoop:
         assert result.iterations == 3
         assert "maximum iterations" in result.summary.lower()
 
+    def test_budget_notes_start_late_in_the_run(self, work_dir: Path):
+        """From 70% of the budget tool results carry the count, from 80% a wrap-up note."""
+        mock_client = _scripted_client(
+            *[_make_response(_make_tool_use_block(f"t{i}", "list_files", {})) for i in range(10)]
+        )
+        agent = Agent.create(work_dir=work_dir, config=AgentConfig(max_iterations=10))
+        agent.client = mock_client
+
+        agent.run("spec")
+
+        def last_text(call_index: int) -> str:
+            content = _sent_messages(mock_client, call_index)[-1]["content"]
+            return " ".join(b["text"] for b in content if b["type"] == "text")
+
+        # Call N is sent after iteration N's results.
+        assert last_text(6) == ""
+        assert last_text(7) == "[iteration 7/10]"
+        assert last_text(8).startswith("[iteration 8/10] Your iteration budget is nearly spent")
+
     def test_no_tool_calls_nudges_then_continues(self, work_dir: Path):
         """A text-only response is not completion: the agent is nudged and continues."""
         mock_client = _scripted_client(

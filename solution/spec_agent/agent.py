@@ -45,6 +45,14 @@ NO_TOOL_CALL_NUDGE = (
     "You ended your turn without calling a tool. If the task is complete and verified, "
     "call `done` with a summary. Otherwise continue working with the available tools."
 )
+# Past these fractions of max_iterations, tool results carry a budget note, so a run
+# that has its fix in place finishes instead of spending the rest of its budget.
+BUDGET_NOTICE_FRACTION = 0.7
+BUDGET_WRAP_UP_FRACTION = 0.8
+BUDGET_WRAP_UP_NOTE = (
+    "Your iteration budget is nearly spent. Fix any open completion-check or review "
+    "findings, clean up scratch files, verify, and call `done`."
+)
 MAX_TOKENS_NUDGE = (
     "Your previous response hit the output token limit and was cut off, so any tool call "
     "in it was discarded. Continue in smaller steps: use `edit_file` for targeted changes "
@@ -284,6 +292,8 @@ class Agent:
                     )
                     tool_results[done_index]["is_error"] = True
 
+            if note := self._budget_note(iteration):
+                tool_results.append({"type": "text", "text": note})
             self.messages.append({"role": "user", "content": tool_results})
 
             if done_index is not None:
@@ -313,6 +323,15 @@ class Agent:
             tool_calls=tool_calls,
             review_rounds=list(self._review.rounds) if self._review else [],
         )
+
+    def _budget_note(self, iteration: int) -> str | None:
+        limit = self.config.max_iterations
+        if iteration < limit * BUDGET_NOTICE_FRACTION:
+            return None
+        note = f"[iteration {iteration}/{limit}]"
+        if iteration >= limit * BUDGET_WRAP_UP_FRACTION:
+            note += " " + BUDGET_WRAP_UP_NOTE
+        return note
 
     def _check_completion(self, done_summary: str) -> str | None:
         """Run completion_check, then the review if enabled. Neither can crash `done`.
