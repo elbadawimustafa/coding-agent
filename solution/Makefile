@@ -1,5 +1,14 @@
 .PHONY: sync-evals generate-predictions eval-patches run-evals
 
+ifneq (,$(wildcard .env))
+include .env
+export
+endif
+
+# LLM endpoint; override via .env or the command line.
+export ANTHROPIC_BASE_URL ?= https://your-llm-endpoint.example.com
+export AGENT_MODEL ?= claude-sonnet-4-6
+
 EVAL_DATASET ?= SWE-bench/SWE-bench_Lite
 EVAL_SPLIT ?= test
 EVAL_LIMIT ?= 1

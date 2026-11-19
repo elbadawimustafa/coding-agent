@@ -1,4 +1,5 @@
 import logging
+import os
 from pathlib import Path
 
 from spec_agent.agent import Agent, AgentConfig
@@ -34,7 +35,11 @@ class AgentAdapter:
     """Connects the spec agent to SWE-bench instances."""
 
     def __init__(self, config: AgentConfig | None = None):
-        self.config = config or AgentConfig(system_prompt=SWE_BENCH_SYSTEM_PROMPT)
+        if config is None:
+            config = AgentConfig(system_prompt=SWE_BENCH_SYSTEM_PROMPT)
+            if model := os.environ.get("AGENT_MODEL"):
+                config.model = model
+        self.config = config
 
     def solve(self, issue: str, repo_path: Path) -> None:
         """Run the agent against a SWE-bench repository, editing files in repo_path."""
