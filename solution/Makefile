@@ -29,7 +29,7 @@ generate-predictions:
 		--output $(PREDICTIONS)
 
 eval-patches:
-	uv run --group eval python -m swebench.harness.run_evaluation \
+	uv run --group eval python -m evaluation.harness \
 		--dataset_name $(EVAL_DATASET) \
 		--predictions_path $(PREDICTIONS) \
 		--max_workers $(MAX_WORKERS) \

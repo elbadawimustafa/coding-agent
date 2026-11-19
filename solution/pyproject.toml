@@ -23,7 +23,7 @@ dev = [
     "pytest-timeout>=2.2",
 ]
 eval = [
-    "swebench>=5.0.2",
+    "swebench>=4.1,<5",
 ]
 
 [project.scripts]
