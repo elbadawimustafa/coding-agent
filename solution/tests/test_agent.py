@@ -301,7 +301,7 @@ class TestCompletionCheck:
             ),
             followup,
         )
-        config = AgentConfig(completion_check=lambda _: next(checks), review=True)
+        config = AgentConfig(completion_check=lambda _: next(checks), review="always")
         agent = Agent.create(work_dir=work_dir, config=config)
         agent.client = mock_client
 

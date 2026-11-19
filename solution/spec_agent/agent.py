@@ -18,7 +18,7 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import anthropic
 
@@ -38,6 +38,8 @@ API_MAX_RETRIES = 8
 # Returns None when the work is acceptable, or a message telling the model what is
 # still wrong. Called with the agent's working directory when it calls `done`.
 CompletionCheck = Callable[[Path], "str | None"]
+
+ReviewMode = Literal["auto", "always", "off"]
 
 NO_TOOL_CALL_NUDGE = (
     "You ended your turn without calling a tool. If the task is complete and verified, "
@@ -101,9 +103,10 @@ class AgentConfig:
     # as a failure, and how many text-only turns get a nudge before the run gives up.
     max_done_rejections: int = 3
     max_no_tool_nudges: int = 3
-    # Optional LLM review of the changes at `done`, after completion_check passes.
-    # Off by default: each review round is an extra model call.
-    review: bool = False
+    # LLM review of the changes at `done`, after completion_check passes. Each round
+    # is an extra model call. "auto" reviews only large changes, which a one-shot
+    # run most needs checked; "always" reviews every change; "off" never reviews.
+    review: ReviewMode = "auto"
     review_model: str | None = None  # defaults to `model`
     review_max_rounds: int = 2
 
@@ -171,8 +174,9 @@ class Agent:
                 model=self.config.review_model or self.config.model,
                 task=prompt,
                 max_rounds=self.config.review_max_rounds,
+                only_if_large=self.config.review == "auto",
             )
-            if self.config.review
+            if self.config.review != "off"
             else None
         )
 

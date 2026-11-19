@@ -46,8 +46,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--review",
-        action="store_true",
-        help="Review the changes with an extra model call before accepting done (off by default)",
+        nargs="?",
+        const="always",
+        default="auto",
+        choices=["auto", "always", "off"],
+        help=(
+            "Review the changes with an extra model call before accepting done: "
+            "'auto' (default) reviews large changes only, 'always' (or bare --review) "
+            "reviews every change, 'off' never reviews"
+        ),
     )
     parser.add_argument(
         "-v",
@@ -83,8 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         config_kwargs["model"] = args.model
     if args.max_iterations is not None:
         config_kwargs["max_iterations"] = args.max_iterations
-    if args.review:
-        config_kwargs["review"] = True
+    config_kwargs["review"] = args.review
     config = AgentConfig(**config_kwargs)
 
     work_dir = args.work_dir.resolve()

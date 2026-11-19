@@ -1,4 +1,7 @@
-"""Optional LLM review of the agent's changes, run when the agent calls `done`.
+"""LLM review of the agent's changes, run when the agent calls `done`.
+
+By default only large changes are reviewed (see LARGE_CHANGE_LINES and
+LARGE_CHANGE_FILES); the agent can also review every change or none.
 
 The reviewer is a single model call with a fresh context: it sees the task, the
 change, the touched files in full and the agent's `done` summary, never the
@@ -146,6 +149,12 @@ SUBMIT_REVIEW_TOOL = {
     },
 }
 
+# A change at or past either bound is "large": a one-shot agent gets no human
+# review, so a change this size is reviewed even when review was not requested.
+# Below both bounds, a diff is small enough to review in one read.
+LARGE_CHANGE_LINES = 100
+LARGE_CHANGE_FILES = 5
+
 GATING_SEVERITIES = frozenset({"blocking", "significant"})
 GATING_CONFIDENCE = frozenset({"high", "medium"})
 
@@ -229,6 +238,20 @@ def _unified_diff(changes: dict[str, tuple[str, str]]) -> str:
     return "".join(p if p.endswith("\n") else p + "\n" for p in parts)
 
 
+def changed_lines(changes: dict[str, tuple[str, str]]) -> int:
+    """Lines added plus lines removed across all changed files."""
+    total = 0
+    for before, after in changes.values():
+        for line in difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=0):
+            if line[:1] in "+-" and not line.startswith(("+++", "---")):
+                total += 1
+    return total
+
+
+def is_large(changes: dict[str, tuple[str, str]]) -> bool:
+    return len(changes) >= LARGE_CHANGE_FILES or changed_lines(changes) >= LARGE_CHANGE_LINES
+
+
 def _numbered(text: str) -> str:
     return "\n".join(f"{i:>6}\t{line}" for i, line in enumerate(text.splitlines(), 1))
 
@@ -262,6 +285,9 @@ class ReviewCheck:
     task: str
     max_rounds: int = 2
     max_tokens: int = 8_000
+    # Review only large changes (see is_large). Once a review has run, follow-ups
+    # run whatever the size, so its findings are always settled.
+    only_if_large: bool = False
     rounds: list[ReviewRound] = field(default_factory=list)
     _last_snapshot: dict[str, tuple[str, str]] | None = None
     _last_digest: str | None = None
@@ -279,6 +305,13 @@ class ReviewCheck:
             logger.info("Review round cap (%d) reached; accepting done", self.max_rounds)
             return None
         if not changes:
+            return None
+        if self.only_if_large and not self.rounds and not is_large(changes):
+            logger.info(
+                "Skipping review: small change (%d files, %d lines)",
+                len(changes),
+                changed_lines(changes),
+            )
             return None
 
         followup = self._last_snapshot is not None and bool(self._open)

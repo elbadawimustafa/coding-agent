@@ -146,6 +146,31 @@ class TestReviewCheck:
         assert check(repo, "s") is None
         assert client.messages.create.call_count == 1
 
+    @pytest.mark.parametrize(
+        ("files", "lines_each", "reviewed"),
+        [(1, 99, False), (1, 100, True), (4, 1, False), (5, 1, True)],
+        ids=["99_lines", "100_lines", "4_files", "5_files"],
+    )
+    def test_auto_mode_reviews_only_large_changes(
+        self, repo: Path, files: int, lines_each: int, reviewed: bool
+    ):
+        for i in range(files):
+            (repo / f"new{i}.py").write_text("".join(f"v{n} = {n}\n" for n in range(lines_each)))
+        client = _client(_review([]))
+        check = ReviewCheck(client=client, model="m", task="t", only_if_large=True)
+        check(repo, "s")
+        assert client.messages.create.call_count == (1 if reviewed else 0)
+
+    def test_auto_mode_followup_runs_after_change_shrinks(self, repo: Path):
+        (repo / "big.py").write_text("".join(f"v{n} = {n}\n" for n in range(150)))
+        client = _client(_review([_finding()]), _review([], previous=[{"id": 1, "status": "fixed"}]))
+        check = ReviewCheck(client=client, model="m", task="t", only_if_large=True)
+        assert check(repo, "s") is not None
+        (repo / "big.py").unlink()
+        (repo / "m.py").write_text("def f(x):\n    return 2\n")
+        assert check(repo, "s") is None
+        assert client.messages.create.call_count == 2
+
     def test_no_changes_skips_review(self, repo: Path):
         client = _client()
         assert ReviewCheck(client=client, model="m", task="t")(repo, "s") is None
