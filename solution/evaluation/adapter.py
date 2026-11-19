@@ -1,7 +1,9 @@
+import json
 import logging
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 from spec_agent.agent import Agent, AgentConfig, AgentResult
 
@@ -91,6 +93,19 @@ def swe_bench_check(repo: Path) -> str | None:
             "tests replace test files, so the fix must change library source code."
         )
     return None
+
+
+def _json_default(obj: Any) -> Any:
+    # Assistant turns hold the SDK's pydantic content blocks as returned.
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump()
+    return repr(obj)
+
+
+def write_transcript(path: Path, result: AgentResult) -> None:
+    """Write the run's conversation to *path* as JSON."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result.messages, indent=1, default=_json_default))
 
 
 class AgentAdapter:

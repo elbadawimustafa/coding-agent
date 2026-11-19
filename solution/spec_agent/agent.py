@@ -128,6 +128,8 @@ class AgentResult:
     iterations: int
     tool_calls: int
     review_rounds: list[ReviewRound] = field(default_factory=list)
+    # The full conversation, kept so a failed run can be diagnosed afterwards.
+    messages: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -322,6 +324,7 @@ class Agent:
             iterations=iterations,
             tool_calls=tool_calls,
             review_rounds=list(self._review.rounds) if self._review else [],
+            messages=list(self.messages),
         )
 
     def _budget_note(self, iteration: int) -> str | None:

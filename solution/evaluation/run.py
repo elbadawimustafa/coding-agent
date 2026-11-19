@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from datasets import load_dataset
 
-from evaluation.adapter import AgentAdapter
+from evaluation.adapter import AgentAdapter, write_transcript
 from evaluation.patch import collect_patch
 
 
@@ -26,6 +26,7 @@ def run_evaluation(args):
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
+    transcripts_dir = output_path.with_name("transcripts")
     predictions = []
     stats = []
 
@@ -66,6 +67,7 @@ def run_evaluation(args):
                     tool_calls=result.tool_calls,
                     summary=result.summary,
                 )
+                write_transcript(transcripts_dir / f"{instance_id}.json", result)
             except Exception as e:
                 logging.exception("Agent failed on %s", instance_id)
                 stat.update(success=False, error=f"{type(e).__name__}: {e}")
