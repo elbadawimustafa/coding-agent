@@ -71,6 +71,7 @@ class AgentConfig:
     model: str = DEFAULT_MODEL
     max_iterations: int = MAX_ITERATIONS
     max_tokens: int = 16384
+    system_prompt: str = SYSTEM_PROMPT
 
 
 @dataclass
@@ -119,16 +120,15 @@ class Agent:
         Returns:
             AgentResult with success status, summary, and statistics.
         """
-        self.messages = [
-            {
-                "role": "user",
-                "content": (
-                    f"Please implement the following specification as a complete, "
-                    f"working, installable package.\n\n"
-                    f"<specification>\n{specification}\n</specification>"
-                ),
-            }
-        ]
+        return self.run_task(
+            f"Please implement the following specification as a complete, "
+            f"working, installable package.\n\n"
+            f"<specification>\n{specification}\n</specification>"
+        )
+
+    def run_task(self, prompt: str) -> AgentResult:
+        """Run the agent loop with an arbitrary initial user prompt."""
+        self.messages = [{"role": "user", "content": prompt}]
 
         total_tool_calls = 0
 
@@ -221,7 +221,7 @@ class Agent:
         return self.client.messages.create(
             model=self.config.model,
             max_tokens=self.config.max_tokens,
-            system=SYSTEM_PROMPT,
+            system=self.config.system_prompt,
             tools=TOOL_SCHEMAS,
             messages=self.messages,
         )
