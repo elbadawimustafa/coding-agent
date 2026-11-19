@@ -145,6 +145,9 @@ def write_transcript(path: Path, result: AgentResult) -> None:
     path.write_text(json.dumps(result.messages, indent=1, default=_json_default))
 
 
+SWE_BENCH_MAX_ITERATIONS = 50
+
+
 class AgentAdapter:
     """Connects the spec agent to SWE-bench instances."""
 
@@ -153,6 +156,9 @@ class AgentAdapter:
             config = AgentConfig(
                 system_prompt=SWE_BENCH_SYSTEM_PROMPT,
                 completion_check=swe_bench_check,
+                # Eval runs keep a fixed budget, so runs stay comparable with the
+                # 50-iteration baseline; the agent's own default is no cap.
+                max_iterations=SWE_BENCH_MAX_ITERATIONS,
             )
             if model := os.environ.get("AGENT_MODEL"):
                 config.model = model
