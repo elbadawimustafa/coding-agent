@@ -42,7 +42,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--max-iterations",
         type=int,
         default=None,
-        help="Maximum agent loop iterations (default: 50)",
+        help=(
+            "Maximum agent loop iterations (default: no cap; an uncapped run stops "
+            "after 30 failed tool calls without a file change)"
+        ),
     )
     parser.add_argument(
         "--review",

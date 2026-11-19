@@ -13,6 +13,7 @@ The loop is intentionally simple — complexity lives in the system prompt
 
 from __future__ import annotations
 
+import itertools
 import logging
 import os
 from collections.abc import Callable
@@ -30,7 +31,15 @@ logger = logging.getLogger(__name__)
 # Sensible defaults
 # AGENT_MODEL overrides the default for the CLI and the eval harness alike.
 DEFAULT_MODEL = os.environ.get("AGENT_MODEL", "claude-sonnet-4-6")
-MAX_ITERATIONS = 50
+# Runs have no iteration cap by default, so a long task is not cut short. An
+# uncapped run stops instead after this many failed tool calls with no successful
+# file change in between: it is going in circles, not making progress.
+MAX_FAILURES_WITHOUT_PROGRESS = 30
+STALL_WARNING_NOTE = (
+    "{failures} tool calls have failed since you last changed a file. If the current "
+    "approach is blocked, change approach; if the task is complete, call `done`. The run "
+    "stops after {limit} failures without a file change."
+)
 # The SDK retries 408/409/429/5xx (including 529 overloaded) and connection errors
 # with exponential backoff; its default of 2 is too few for long eval runs.
 API_MAX_RETRIES = 8
@@ -40,6 +49,9 @@ API_MAX_RETRIES = 8
 CompletionCheck = Callable[[Path], "str | None"]
 
 ReviewMode = Literal["auto", "always", "off"]
+
+# A successful call to one of these is progress for the stall rule.
+FILE_CHANGING_TOOLS = frozenset({"write_file", "edit_file"})
 
 NO_TOOL_CALL_NUDGE = (
     "You ended your turn without calling a tool. If the task is complete and verified, "
@@ -101,7 +113,10 @@ class AgentConfig:
     """Configuration for the agent."""
 
     model: str = DEFAULT_MODEL
-    max_iterations: int = MAX_ITERATIONS
+    # None or 0: no cap (the default). A positive number caps the run.
+    max_iterations: int | None = None
+    # Only applies to uncapped runs; see MAX_FAILURES_WITHOUT_PROGRESS.
+    max_failures_without_progress: int = MAX_FAILURES_WITHOUT_PROGRESS
     max_tokens: int = 16384
     system_prompt: str = SYSTEM_PROMPT
     api_max_retries: int = API_MAX_RETRIES
@@ -117,6 +132,10 @@ class AgentConfig:
     review: ReviewMode = "auto"
     review_model: str | None = None  # defaults to `model`
     review_max_rounds: int = 2
+
+    def iteration_cap(self) -> int | None:
+        """The iteration cap, or None for no cap."""
+        return self.max_iterations or None
 
 
 @dataclass
@@ -193,9 +212,15 @@ class Agent:
         total_tool_calls = 0
         done_rejections = 0
         no_tool_nudges = 0
+        cap = self.config.iteration_cap()
+        # Failed tool calls since the last successful file change; only consulted
+        # when there is no cap.
+        failures_since_change = 0
 
-        for iteration in range(1, self.config.max_iterations + 1):
-            logger.info("Iteration %d/%d", iteration, self.config.max_iterations)
+        for iteration in itertools.count(1):
+            if cap is not None and iteration > cap:
+                break
+            logger.info("Iteration %d/%s", iteration, cap or "no cap")
 
             response = self._call_llm()
 
@@ -264,6 +289,10 @@ class Agent:
 
                 result = self.tool_executor.execute(tool_use.name, tool_use.input)
                 total_tool_calls += 1
+                if result.is_error:
+                    failures_since_change += 1
+                elif tool_use.name in FILE_CHANGING_TOOLS:
+                    failures_since_change = 0
 
                 logger.info(
                     "Tool result: %s (error=%s, %d chars)",
@@ -294,7 +323,7 @@ class Agent:
                     )
                     tool_results[done_index]["is_error"] = True
 
-            if note := self._budget_note(iteration):
+            if note := self._budget_note(iteration, cap, failures_since_change):
                 tool_results.append({"type": "text", "text": note})
             self.messages.append({"role": "user", "content": tool_results})
 
@@ -310,11 +339,18 @@ class Agent:
                         total_tool_calls,
                     )
 
+            limit = self.config.max_failures_without_progress
+            if cap is None and failures_since_change >= limit:
+                logger.warning("Stopping: %d failed tool calls without a file change", limit)
+                return self._result(
+                    False,
+                    f"Stalled: {failures_since_change} failed tool calls without a file change",
+                    iteration,
+                    total_tool_calls,
+                )
+
         return self._result(
-            False,
-            f"Reached maximum iterations ({self.config.max_iterations})",
-            self.config.max_iterations,
-            total_tool_calls,
+            False, f"Reached maximum iterations ({cap})", cap, total_tool_calls
         )
 
     def _result(self, success: bool, summary: str, iterations: int, tool_calls: int) -> AgentResult:
@@ -327,8 +363,14 @@ class Agent:
             messages=list(self.messages),
         )
 
-    def _budget_note(self, iteration: int) -> str | None:
-        limit = self.config.max_iterations
+    def _budget_note(self, iteration: int, cap: int | None, failures: int) -> str | None:
+        if cap is None:
+            # No iteration budget to report; warn once the run looks stuck instead.
+            limit = self.config.max_failures_without_progress
+            if failures >= max(1, limit // 2):
+                return STALL_WARNING_NOTE.format(failures=failures, limit=limit)
+            return None
+        limit = cap
         if iteration < limit * BUDGET_NOTICE_FRACTION:
             return None
         note = f"[iteration {iteration}/{limit}]"

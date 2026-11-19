@@ -348,10 +348,74 @@ class TestCompletionCheck:
         assert result.success
 
 
+class TestStallStop:
+    def test_uncapped_run_stops_after_failures_without_a_file_change(self, work_dir: Path):
+        mock_client = MagicMock()
+        mock_client.messages.create.return_value = _make_response(
+            _make_tool_use_block("t1", "read_file", {"path": "missing.py"}),
+        )
+        config = AgentConfig(max_failures_without_progress=4, review="off")
+        agent = Agent.create(work_dir=work_dir, config=config)
+        agent.client = mock_client
+
+        result = agent.run("Spec")
+
+        assert not result.success
+        assert result.iterations == 4
+        assert "Stalled" in result.summary
+        # The warning lands at half the limit, before the stop.
+        warned = [
+            block
+            for m in result.messages
+            if m["role"] == "user" and isinstance(m["content"], list)
+            for block in m["content"]
+            if block.get("type") == "text" and "failures without a file change" in block["text"]
+        ]
+        assert len(warned) == 3
+
+    def test_file_change_resets_the_failure_count(self, work_dir: Path):
+        fail = _make_response(_make_tool_use_block("t", "read_file", {"path": "missing.py"}))
+        write = _make_response(
+            _make_tool_use_block("w", "write_file", {"path": "a.py", "content": "a = 1\n"})
+        )
+        mock_client = _scripted_client(
+            fail, fail, write, fail, fail,
+            _make_response(_make_tool_use_block("d", "done", {"summary": "ok"})),
+        )
+        config = AgentConfig(max_failures_without_progress=3, review="off")
+        agent = Agent.create(work_dir=work_dir, config=config)
+        agent.client = mock_client
+
+        result = agent.run("Spec")
+
+        assert result.success
+        assert result.iterations == 6
+
+    def test_explicit_cap_disables_the_stall_stop(self, work_dir: Path):
+        mock_client = MagicMock()
+        mock_client.messages.create.return_value = _make_response(
+            _make_tool_use_block("t1", "read_file", {"path": "missing.py"}),
+        )
+        config = AgentConfig(max_iterations=6, max_failures_without_progress=2, review="off")
+        agent = Agent.create(work_dir=work_dir, config=config)
+        agent.client = mock_client
+
+        result = agent.run("Spec")
+
+        assert result.iterations == 6
+        assert "maximum iterations" in result.summary.lower()
+
+
 class TestAgentConfig:
+    @pytest.mark.parametrize(
+        ("max_iterations", "review", "cap"),
+        [(None, "off", None), (None, "auto", None), (None, "always", None), (0, "auto", None), (7, "off", 7)],
+    )
+    def test_iteration_cap_ignores_review_mode(self, max_iterations, review, cap):
+        assert AgentConfig(max_iterations=max_iterations, review=review).iteration_cap() == cap
+
     def test_defaults(self):
         config = AgentConfig()
-        assert config.max_iterations == 50
         assert config.max_tokens == 16384
         assert "claude" in config.model.lower() or "sonnet" in config.model.lower()
 
