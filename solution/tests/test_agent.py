@@ -256,6 +256,64 @@ class TestCompletionCheck:
         assert result.iterations == 3
         assert "still broken" in result.summary
 
+    def test_review_runs_only_after_completion_check_passes(self, work_dir: Path):
+        """A failing deterministic check short-circuits the paid review call."""
+        (work_dir / "m.py").write_text("x = 1\n")
+        review = SimpleNamespace(
+            content=[
+                SimpleNamespace(
+                    type="tool_use",
+                    name="submit_review",
+                    input={
+                        "findings": [
+                            {
+                                "severity": "blocking",
+                                "file": "m.py",
+                                "line": 1,
+                                "title": "x is wrong",
+                                "trace": "x should be 2",
+                                "confidence": "high",
+                            }
+                        ]
+                    },
+                )
+            ]
+        )
+        followup = SimpleNamespace(
+            content=[
+                SimpleNamespace(
+                    type="tool_use",
+                    name="submit_review",
+                    input={"findings": [], "previous": [{"id": 1, "status": "fixed"}]},
+                )
+            ]
+        )
+        checks = iter(["not yet", None, None])
+        # The scripted client fails if calls arrive in any other order, so a review
+        # call after the failed check would break the sequence.
+        mock_client = _scripted_client(
+            _make_response(_make_tool_use_block("t1", "done", {"summary": "a"})),
+            _make_response(_make_tool_use_block("t2", "done", {"summary": "b"})),
+            review,
+            _make_response(
+                _make_tool_use_block("t3", "write_file", {"path": "m.py", "content": "x = 2\n"}),
+                _make_tool_use_block("t4", "done", {"summary": "c"}),
+            ),
+            followup,
+        )
+        config = AgentConfig(completion_check=lambda _: next(checks), review=True)
+        agent = Agent.create(work_dir=work_dir, config=config)
+        agent.client = mock_client
+
+        result = agent.run("Spec")
+
+        assert result.success
+        assert result.summary == "c"
+        assert len(mock_client.sent) == 5
+        rejected = mock_client.sent[3][-1]["content"][0]["content"]
+        assert "x is wrong" in rejected
+        assert len(result.review_rounds) == 2
+
     def test_crashing_check_accepts_done(self, work_dir: Path):
         def check(_: Path) -> str | None:
             raise RuntimeError("boom")

@@ -45,6 +45,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Maximum agent loop iterations (default: 50)",
     )
     parser.add_argument(
+        "--review",
+        action="store_true",
+        help="Review the changes with an extra model call before accepting done (off by default)",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -78,6 +83,8 @@ def main(argv: list[str] | None = None) -> int:
         config_kwargs["model"] = args.model
     if args.max_iterations is not None:
         config_kwargs["max_iterations"] = args.max_iterations
+    if args.review:
+        config_kwargs["review"] = True
     config = AgentConfig(**config_kwargs)
 
     work_dir = args.work_dir.resolve()

@@ -22,6 +22,7 @@ from typing import Any
 
 import anthropic
 
+from .review import ReviewCheck, ReviewRound
 from .tools import TOOL_SCHEMAS, ToolExecutor, ToolResult
 
 logger = logging.getLogger(__name__)
@@ -100,6 +101,11 @@ class AgentConfig:
     # as a failure, and how many text-only turns get a nudge before the run gives up.
     max_done_rejections: int = 3
     max_no_tool_nudges: int = 3
+    # Optional LLM review of the changes at `done`, after completion_check passes.
+    # Off by default: each review round is an extra model call.
+    review: bool = False
+    review_model: str | None = None  # defaults to `model`
+    review_max_rounds: int = 2
 
 
 @dataclass
@@ -110,6 +116,7 @@ class AgentResult:
     summary: str
     iterations: int
     tool_calls: int
+    review_rounds: list[ReviewRound] = field(default_factory=list)
 
 
 @dataclass
@@ -126,6 +133,7 @@ class Agent:
     client: anthropic.Anthropic
     tool_executor: ToolExecutor
     messages: list[dict[str, Any]] = field(default_factory=list)
+    _review: ReviewCheck | None = field(default=None, init=False, repr=False)
 
     @classmethod
     def create(
@@ -157,6 +165,16 @@ class Agent:
     def run_task(self, prompt: str) -> AgentResult:
         """Run the agent loop with an arbitrary initial user prompt."""
         self.messages = [{"role": "user", "content": prompt}]
+        self._review = (
+            ReviewCheck(
+                client=self.client,
+                model=self.config.review_model or self.config.model,
+                task=prompt,
+                max_rounds=self.config.review_max_rounds,
+            )
+            if self.config.review
+            else None
+        )
 
         total_tool_calls = 0
         done_rejections = 0
@@ -194,11 +212,8 @@ class Agent:
             if not tool_uses:
                 if no_tool_nudges >= self.config.max_no_tool_nudges:
                     logger.warning("Agent stopped calling tools without calling done")
-                    return AgentResult(
-                        success=False,
-                        summary="Agent stopped without calling done.",
-                        iterations=iteration,
-                        tool_calls=total_tool_calls,
+                    return self._result(
+                        False, "Agent stopped without calling done.", iteration, total_tool_calls
                     )
                 no_tool_nudges += 1
                 logger.info("No tool calls in response; nudging (%d)", no_tool_nudges)
@@ -254,7 +269,7 @@ class Agent:
 
             rejection = None
             if done_index is not None:
-                rejection = self._check_completion()
+                rejection = self._check_completion(done_summary)
                 if rejection is None:
                     tool_results[done_index]["content"] = done_summary
                 else:
@@ -269,37 +284,54 @@ class Agent:
 
             if done_index is not None:
                 if rejection is None:
-                    return AgentResult(
-                        success=True,
-                        summary=done_summary,
-                        iterations=iteration,
-                        tool_calls=total_tool_calls,
-                    )
+                    return self._result(True, done_summary, iteration, total_tool_calls)
                 done_rejections += 1
                 if done_rejections > self.config.max_done_rejections:
-                    return AgentResult(
-                        success=False,
-                        summary=f"Completion check still failing after {done_rejections} attempts: {rejection}",
-                        iterations=iteration,
-                        tool_calls=total_tool_calls,
+                    return self._result(
+                        False,
+                        f"Completion check still failing after {done_rejections} attempts: {rejection}",
+                        iteration,
+                        total_tool_calls,
                     )
 
-        return AgentResult(
-            success=False,
-            summary=f"Reached maximum iterations ({self.config.max_iterations})",
-            iterations=self.config.max_iterations,
-            tool_calls=total_tool_calls,
+        return self._result(
+            False,
+            f"Reached maximum iterations ({self.config.max_iterations})",
+            self.config.max_iterations,
+            total_tool_calls,
         )
 
-    def _check_completion(self) -> str | None:
-        """Run the configured completion check; a crashing check never blocks `done`."""
+    def _result(self, success: bool, summary: str, iterations: int, tool_calls: int) -> AgentResult:
+        return AgentResult(
+            success=success,
+            summary=summary,
+            iterations=iterations,
+            tool_calls=tool_calls,
+            review_rounds=list(self._review.rounds) if self._review else [],
+        )
+
+    def _check_completion(self, done_summary: str) -> str | None:
+        """Run completion_check, then the review if enabled. Neither can crash `done`.
+
+        The review runs only once the cheap deterministic check passes, so a model
+        call is never spent on a change that is already known to be unacceptable.
+        """
+        work_dir = self.tool_executor.work_dir
         check = self.config.completion_check
-        if check is None:
+        if check is not None:
+            try:
+                rejection = check(work_dir)
+            except Exception:
+                logger.exception("completion_check raised; accepting done")
+                rejection = None
+            if rejection is not None:
+                return rejection
+        if self._review is None:
             return None
         try:
-            return check(self.tool_executor.work_dir)
+            return self._review(work_dir, done_summary)
         except Exception:
-            logger.exception("completion_check raised; accepting done")
+            logger.exception("review raised; accepting done")
             return None
 
     def _call_llm(self) -> anthropic.types.Message:
