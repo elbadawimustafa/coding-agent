@@ -27,6 +27,9 @@ logger = logging.getLogger(__name__)
 # Sensible defaults
 DEFAULT_MODEL = "claude-sonnet-4-20250514"
 MAX_ITERATIONS = 50
+# The SDK retries 408/409/429/5xx (including 529 overloaded) and connection errors
+# with exponential backoff; its default of 2 is too few for long eval runs.
+API_MAX_RETRIES = 8
 
 SYSTEM_PROMPT = """\
 You are an expert software engineer acting as an autonomous coding agent. Your task \
@@ -73,6 +76,7 @@ class AgentConfig:
     max_iterations: int = MAX_ITERATIONS
     max_tokens: int = 16384
     system_prompt: str = SYSTEM_PROMPT
+    api_max_retries: int = API_MAX_RETRIES
 
 
 @dataclass
@@ -108,7 +112,7 @@ class Agent:
     ) -> Agent:
         """Factory method to create a fully-wired agent."""
         config = config or AgentConfig()
-        client = anthropic.Anthropic()
+        client = anthropic.Anthropic(max_retries=config.api_max_retries)
         tool_executor = ToolExecutor(work_dir)
         return cls(config=config, client=client, tool_executor=tool_executor)
 

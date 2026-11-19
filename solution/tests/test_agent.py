@@ -149,6 +149,10 @@ class TestAgentConfig:
         assert config.max_tokens == 16384
         assert "claude" in config.model.lower() or "sonnet" in config.model.lower()
 
+    def test_create_passes_retry_budget_to_client(self, work_dir: Path):
+        agent = Agent.create(work_dir=work_dir, config=AgentConfig(api_max_retries=7))
+        assert agent.client.max_retries == 7
+
     def test_custom_values(self):
         config = AgentConfig(model="test-model", max_iterations=5, max_tokens=1024)
         assert config.model == "test-model"
