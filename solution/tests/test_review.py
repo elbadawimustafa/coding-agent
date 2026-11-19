@@ -65,6 +65,25 @@ class TestCollectChanges:
             "new.py": ("", "y = 2\n"),
         }
 
+    def test_directory_nested_in_another_repo_is_reviewed_on_its_own(self, repo: Path):
+        # Agent output under a project checkout must not be diffed against that project.
+        (repo / "m.py").write_text("def f(x):\n    return 0\n")
+        out = repo / "output" / "pkg"
+        out.mkdir(parents=True)
+        (out / "a.py").write_text("a = 1\n")
+        assert collect_changes(out) == {"a.py": ("", "a = 1\n")}
+
+    def test_non_utf8_tracked_file_does_not_crash(self, repo: Path):
+        (repo / "latin.txt").write_bytes(b"caf\xe9\n")
+        subprocess.run(["git", "add", "latin.txt"], cwd=repo, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "latin"],
+            cwd=repo,
+            check=True,
+        )
+        (repo / "latin.txt").write_bytes(b"caf\xe9!\n")
+        assert set(collect_changes(repo)) == {"latin.txt"}
+
     def test_plain_directory_treats_files_as_added_and_skips_env_dirs(self, tmp_path: Path):
         (tmp_path / "pkg").mkdir()
         (tmp_path / "pkg" / "a.py").write_text("a = 1\n")

@@ -188,18 +188,34 @@ def _read_text(path: Path) -> str | None:
 
 
 def _git(work_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=work_dir, capture_output=True, text=True)
+    # errors="replace": a non-UTF-8 byte in a tracked file must not crash the review.
+    return subprocess.run(
+        ["git", *args], cwd=work_dir, capture_output=True, text=True, errors="replace"
+    )
+
+
+def _is_repo_root(work_dir: Path) -> bool:
+    """Whether work_dir is the top of a git repo with a commit.
+
+    A directory nested inside some other repo (e.g. agent output under this
+    project's checkout) is not: diffing that repo would review the wrong code.
+    """
+    top = _git(work_dir, "rev-parse", "--show-toplevel")
+    if top.returncode != 0 or Path(top.stdout.strip()).resolve() != work_dir.resolve():
+        return False
+    return _git(work_dir, "rev-parse", "--verify", "HEAD").returncode == 0
 
 
 def collect_changes(work_dir: Path) -> dict[str, tuple[str, str]]:
     """Map each changed text file to its (before, after) content.
 
-    In a git repository, "before" is HEAD and untracked files count as added
-    (ignored files are skipped). Elsewhere, every text file counts as added.
+    When work_dir is the root of a git repository, "before" is HEAD and untracked
+    files count as added (ignored files are skipped). Elsewhere, including a
+    directory nested inside another repo, every text file counts as added.
     A deleted file's "after" is empty.
     """
     changes: dict[str, tuple[str, str]] = {}
-    if _git(work_dir, "rev-parse", "--verify", "HEAD").returncode == 0:
+    if _is_repo_root(work_dir):
         tracked = _git(work_dir, "diff", "--name-only", "HEAD").stdout.splitlines()
         untracked = _git(work_dir, "ls-files", "--others", "--exclude-standard").stdout.splitlines()
         for rel in [*tracked, *untracked]:
