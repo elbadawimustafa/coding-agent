@@ -5,8 +5,7 @@ include .env
 export
 endif
 
-# LLM endpoint; override via .env or the command line.
-export ANTHROPIC_BASE_URL ?= https://your-llm-endpoint.example.com
+# Set ANTHROPIC_BASE_URL in .env to use a custom LLM endpoint.
 export AGENT_MODEL ?= claude-sonnet-4-6
 
 EVAL_DATASET ?= SWE-bench/SWE-bench_Lite
